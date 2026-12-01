@@ -1,0 +1,7 @@
+0x8a7493b2	memcpy	vmlinux	EXPORT_SYMBOL	
+0x110f4d3a	memset	vmlinux	EXPORT_SYMBOL	
+0xd3889ba4	mutex_lock	vmlinux	EXPORT_SYMBOL	
+0xd3889ba4	mutex_unlock	vmlinux	EXPORT_SYMBOL	
+0x100f01ea	register_kprobe	vmlinux	EXPORT_SYMBOL_GPL	
+0x7ec06b6b	unregister_kprobe	vmlinux	EXPORT_SYMBOL_GPL	
+0xae2dbea2	param_ops_int	vmlinux	EXPORT_SYMBOL	
