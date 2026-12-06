@@ -13,6 +13,7 @@ on:
     branches: [main]
     paths:
       - 'ffa_v10_frag_oob/**'
+      - 'rpmb_key_kprobe/**'
       - '.github/workflows/**'
 
 jobs:
@@ -188,7 +189,26 @@ jobs:
           0x18b23dc5	unregister_kprobe	vmlinux	EXPORT_SYMBOL_GPL	
           0x2cd90edd	__cfi_slowpath	vmlinux	EXPORT_SYMBOL	
           EOF
-          echo "=== pinned symvers ==="; cat ffa_v10_frag_oob/extra_symbols.symvers
+          # rpmb_key_kprobe module needs extra target-kernel CRCs (all
+          # extracted from this device's vendor .ko __versions, cross-checked
+          # across dozens of modules). Copy the base set then append.
+          cp ffa_v10_frag_oob/extra_symbols.symvers rpmb_key_kprobe/extra_symbols.symvers
+          cat >> rpmb_key_kprobe/extra_symbols.symvers <<'EOF'
+          0x4531ab62	copy_from_kernel_nofault	vmlinux	EXPORT_SYMBOL	
+          0x37a0cba	kfree	vmlinux	EXPORT_SYMBOL	
+          0xb82eed3a	proc_create	vmlinux	EXPORT_SYMBOL	
+          0x6785e692	remove_proc_entry	vmlinux	EXPORT_SYMBOL	
+          0x3450b248	single_open	vmlinux	EXPORT_SYMBOL	
+          0x9d2c582c	seq_lseek	vmlinux	EXPORT_SYMBOL	
+          0x9becd95e	seq_printf	vmlinux	EXPORT_SYMBOL	
+          0x43b80950	seq_putc	vmlinux	EXPORT_SYMBOL	
+          0xa2f01d49	seq_read	vmlinux	EXPORT_SYMBOL	
+          0xbb043a62	single_release	vmlinux	EXPORT_SYMBOL	
+          0x34db050b	_raw_spin_lock_irqsave	vmlinux	EXPORT_SYMBOL	
+          0xd35cce70	_raw_spin_unlock_irqrestore	vmlinux	EXPORT_SYMBOL	
+          EOF
+          echo "=== pinned symvers (ffa) ==="; cat ffa_v10_frag_oob/extra_symbols.symvers
+          echo "=== pinned symvers (kprobe) ==="; cat rpmb_key_kprobe/extra_symbols.symvers
 
       - name: Ensure __ex_table section exists
         # The target vivo kernel's post_relocation() sorts mod->extable via
@@ -210,6 +230,11 @@ jobs:
           # Makefile uses -ftrivial-auto-var-init=uninitialized, a Clang-only flag.
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
             M="$PWD/ffa_v10_frag_oob" modules
+
+          # Build the kprobe-based RPMB key capture module against the same
+          # patched tree / CFI config / vermagic / CRC set.
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
+            M="$PWD/rpmb_key_kprobe" modules
 
       - name: Verify artifact
         run: |
@@ -279,9 +304,43 @@ jobs:
           echo "=== all global symbols (first 40) ==="
           llvm-nm -g ffa_v10_frag_oob/ffa_v10_frag_oob.ko | head -40
 
-      - name: Upload artifact
+      - name: Verify kprobe module artifact
+        run: |
+          file rpmb_key_kprobe/rpmb_key_kprobe.ko
+          sha256sum rpmb_key_kprobe/rpmb_key_kprobe.ko
+          echo "=== CFI symbols ==="
+          llvm-nm rpmb_key_kprobe/rpmb_key_kprobe.ko | grep -iE "cfi" | head -20 || true
+          python3 - <<'PY'
+          import struct, sys
+          f = open('rpmb_key_kprobe/rpmb_key_kprobe.ko', 'rb').read()
+          want_ver = 'vermagic=5.10.233-android12-9-g44ec642832da-dirty SMP preempt mod_unload modversions vivo aarch64'
+          e_shoff = struct.unpack_from('<Q', f, 0x28)[0]
+          es = struct.unpack_from('<H', f, 0x3a)[0]
+          n = struct.unpack_from('<H', f, 0x3c)[0]
+          si = struct.unpack_from('<H', f, 0x3e)[0]
+          def sh(i): return struct.unpack_from('<IIQQQQIIQQ', f, e_shoff + i * es)
+          _,_,_,_,so,ssz,_,_,_,_ = sh(si); st = f[so:so+ssz]
+          ok = True
+          for i in range(n):
+              no,ty,fl,ad,off,size,lk,inf,al,en = sh(i)
+              nm = st[no:st.find(b'\x00',no)].decode()
+              if nm == '.modinfo':
+                  verm = [x.decode() for x in f[off:off+size].split(b'\x00') if x.startswith(b'vermagic=')]
+                  print('vermagic:', verm[0] if verm else 'MISSING')
+                  if verm != [want_ver]: ok = False
+              if nm == '.rela.gnu.linkonce.this_module':
+                  offs = [hex(struct.unpack_from('<Q', f, off+j*24)[0]) for j in range(size//24)]
+                  print('this_module init/exit:', offs)
+                  if '0x190' not in offs: ok = False
+          if not ok: sys.exit('kprobe module ABI mismatch')
+          print('KPROBE MODULE CHECKS PASSED')
+          PY
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ffa_v10_frag_oob.ko
-          path: ffa_v10_frag_oob/ffa_v10_frag_oob.ko
+          name: rpmb-extractor-modules
+          path: |
+            ffa_v10_frag_oob/ffa_v10_frag_oob.ko
+            rpmb_key_kprobe/rpmb_key_kprobe.ko
           if-no-files-found: error
