@@ -99,9 +99,16 @@ jobs:
           ./scripts/config --disable TRACE_IRQFLAGS
           ./scripts/config --enable MODULES
           ./scripts/config --enable KPROBES
+          # Target kernel has CONFIG_CFI_CLANG=y; its do_one_initcall() calls
+          # __cfi_slowpath on mod->init, so the module MUST carry a CFI jump
+          # table (__cfi_check / __cfi_jt_init_module) or insmod panics with
+          # "CFI failure (target: init_module)". GKI defconfig already has
+          # CFI_CLANG + LTO_CLANG_FULL; keep them explicitly.
+          ./scripts/config --enable CFI_CLANG
+          ./scripts/config --enable LTO_CLANG_FULL
           make olddefconfig
           echo "=== relevant config ==="
-          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|DEBUG_SPINLOCK|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES)=' .config
+          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|DEBUG_SPINLOCK|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES|CFI_CLANG|LTO_CLANG_FULL)=' .config
           make modules_prepare
 
           # Match the target kernel's vermagic exactly. GKI's UTS_RELEASE is
@@ -260,6 +267,10 @@ jobs:
               sys.exit('artifact vermagic/CRC/ABI mismatch')
           print('ALL CHECKS PASSED')
           PY
+          echo "=== CFI symbols ==="
+          llvm-nm ffa_v10_frag_oob/ffa_v10_frag_oob.ko | grep -E "__cfi_check|__cfi_jt" | head -10
+          llvm-nm ffa_v10_frag_oob/ffa_v10_frag_oob.ko | grep -q "__cfi_check" || {
+            echo "ERROR: module has no CFI jump table; target kernel will panic"; exit 1; }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
