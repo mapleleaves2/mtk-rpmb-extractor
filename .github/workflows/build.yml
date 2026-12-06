@@ -65,6 +65,7 @@ jobs:
           ./scripts/config --enable DEBUG_MUTEXES
           ./scripts/config --enable MUTEX_SPIN_ON_OWNER
           ./scripts/config --disable DEBUG_LOCK_ALLOC
+          ./scripts/config --disable DEBUG_SPINLOCK
           ./scripts/config --disable LOCKDEP
           ./scripts/config --disable PROVE_LOCKING
           ./scripts/config --disable TRACE_IRQFLAGS
@@ -72,7 +73,7 @@ jobs:
           ./scripts/config --enable KPROBES
           make olddefconfig
           echo "=== relevant config ==="
-          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES)=' .config
+          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|DEBUG_SPINLOCK|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES)=' .config
           make modules_prepare
 
       - name: Verify struct mutex layout is 40 bytes
