@@ -76,7 +76,7 @@ jobs:
           s = s.replace(needle,
                         needle +
                         '\t/* vendor ABI padding: align init to 0x190 */\n'
-                        '\tunsigned long __vendor_pad[2];\n', 1)
+                        '\tunsigned long __vendor_pad[1];\n', 1)
           open(p, 'w').write(s)
           print('module.h vendor pad inserted:', '__vendor_pad' in s)
           PY
