@@ -14,6 +14,7 @@ on:
     paths:
       - 'ffa_v10_frag_oob/**'
       - 'rpmb_key_kprobe/**'
+      - 'tee_wsm_dump/**'
       - '.github/workflows/**'
 
 jobs:
@@ -209,8 +210,12 @@ jobs:
           0x96848186	scnprintf	vmlinux	EXPORT_SYMBOL	
           0x20000329	simple_strtoul	vmlinux	EXPORT_SYMBOL	
           EOF
+          # tee_wsm_dump uses the same import set as rpmb_key_kprobe (no new
+          # kernel symbols; memset is always inlined/builtin).
+          cp rpmb_key_kprobe/extra_symbols.symvers tee_wsm_dump/extra_symbols.symvers
           echo "=== pinned symvers (ffa) ==="; cat ffa_v10_frag_oob/extra_symbols.symvers
           echo "=== pinned symvers (kprobe) ==="; cat rpmb_key_kprobe/extra_symbols.symvers
+          echo "=== pinned symvers (wsm) ==="; cat tee_wsm_dump/extra_symbols.symvers
 
       - name: Ensure __ex_table section exists
         # The target vivo kernel's post_relocation() sorts mod->extable via
@@ -237,6 +242,10 @@ jobs:
           # patched tree / CFI config / vermagic / CRC set.
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
             M="$PWD/rpmb_key_kprobe" modules
+
+          # TEEC WSM dumper (one-shot experiment: is the real key in Normal World?)
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
+            M="$PWD/tee_wsm_dump" modules
 
       - name: Verify artifact
         run: |
@@ -345,4 +354,5 @@ jobs:
           path: |
             ffa_v10_frag_oob/ffa_v10_frag_oob.ko
             rpmb_key_kprobe/rpmb_key_kprobe.ko
+            tee_wsm_dump/tee_wsm_dump.ko
           if-no-files-found: error
