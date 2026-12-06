@@ -186,6 +186,7 @@ jobs:
           0xc5850110	printk	vmlinux	EXPORT_SYMBOL	
           0xc502eb6d	register_kprobe	vmlinux	EXPORT_SYMBOL_GPL	
           0x18b23dc5	unregister_kprobe	vmlinux	EXPORT_SYMBOL_GPL	
+          0x2cd90edd	__cfi_slowpath	vmlinux	EXPORT_SYMBOL	
           EOF
           echo "=== pinned symvers ==="; cat ffa_v10_frag_oob/extra_symbols.symvers
 
@@ -228,6 +229,7 @@ jobs:
               'mutex_lock': 0xeb9065d9, 'mutex_unlock': 0xe8b268ae,
               'memcpy': 0x4829a47e, 'printk': 0xc5850110,
               'register_kprobe': 0xc502eb6d, 'unregister_kprobe': 0x18b23dc5,
+              '__cfi_slowpath': 0x2cd90edd,
           }
           e_shoff = struct.unpack_from('<Q', f, 0x28)[0]
           es = struct.unpack_from('<H', f, 0x3a)[0]
