@@ -98,11 +98,11 @@ jobs:
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
             M="$PWD/.layout-probe" modules >/dev/null
           for s in mutex_size spinlock owner osq list owner_off wait_off list_off; do
-            H=$(llvm-nm -S .layout-probe/layoutprobe.ko | awk -v n="probe_$s" '$3==n{print $2}')
-            echo "probe_$s = $((16#$H))"
+            H=$(llvm-nm -S .layout-probe/layoutprobe.ko | awk -v n="probe_$s" '$4==n{print $2}')
+            echo "probe_$s = $((16#${H:-0}))"
           done
-          SIZE_HEX=$(llvm-nm -S .layout-probe/layoutprobe.ko | awk '/probe_mutex_size/{print $2}')
-          SIZE=$((16#$SIZE_HEX))
+          SIZE_HEX=$(llvm-nm -S .layout-probe/layoutprobe.ko | awk '$4=="probe_mutex_size"{print $2}')
+          SIZE=$((16#${SIZE_HEX:-0}))
           test "$SIZE" -eq 40
 
       - name: Build external module
