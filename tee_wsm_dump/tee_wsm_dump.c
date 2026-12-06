@@ -114,8 +114,8 @@ static void save(u32 src, struct pt_regs *regs, int idx)
 static int __kprobes ioctl_pre(struct kprobe *p, struct pt_regs *regs) { save(0, regs, 2); return 0; }
 static int __kprobes gp_pre(struct kprobe *p, struct pt_regs *regs)   { save(1, regs, 0); return 0; }
 static int __kprobes cfu_pre(struct kprobe *p, struct pt_regs *regs)  { save(2, regs, 0); return 0; }
-static int __kprobes iwp_pre(struct kprobe *p, struct pt_regs *regs)  { save(3, regs, 0); return 0; }
-static int __kprobes cg_pre(struct kprobe *p, struct pt_regs *regs)   { save(4, regs, 0); return 0; }
+static int __kprobes iwp_pre(struct kprobe *p, struct pt_regs *regs)  { save(3, regs, 2); return 0; }
+static int __kprobes cg_pre(struct kprobe *p, struct pt_regs *regs)   { save(4, regs, 3); return 0; }
 
 static struct kprobe kps[5] = {
 	{ .pre_handler = ioctl_pre }, { .pre_handler = gp_pre },
