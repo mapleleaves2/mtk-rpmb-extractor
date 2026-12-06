@@ -26,17 +26,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bc flex bison libssl-dev libelf-dev \
-            gcc-aarch64-linux-gnu
+            clang-14 lld-14 llvm-14
 
-      - name: Clone arm64 GKI kernel source (android14-6.1)
+      - name: Clone arm64 GKI kernel source (android12-5.10)
         run: |
-          git clone --depth 1 --branch android14-6.1 \
+          git clone --depth 1 --branch android12-5.10 \
             https://android.googlesource.com/kernel/common kernel
 
       - name: Prepare kernel build tree
         working-directory: kernel
         run: |
-          export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+          export ARCH=arm64 LLVM=1
           make gki_defconfig
           # The PoC's BUILD_BUG_ON expects struct mutex == 40 bytes
           # (rx_buffer@88, tx_buffer@96, rxtx_bufsz@104).
@@ -48,13 +48,14 @@ jobs:
 
       - name: Build external module
         run: |
-          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+          # Makefile uses -ftrivial-auto-var-init=uninitialized, a Clang-only flag.
+          make -C kernel ARCH=arm64 LLVM=1 \
             M="$PWD/ffa_v10_frag_oob" modules
 
       - name: Verify artifact
         run: |
           file ffa_v10_frag_oob/ffa_v10_frag_oob.ko
-          aarch64-linux-gnu-readelf -h ffa_v10_frag_oob/ffa_v10_frag_oob.ko | head -20
+          llvm-readelf-14 -h ffa_v10_frag_oob/ffa_v10_frag_oob.ko | head -20
           sha256sum ffa_v10_frag_oob/ffa_v10_frag_oob.ko
 
       - name: Upload artifact
