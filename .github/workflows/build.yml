@@ -86,6 +86,27 @@ jobs:
           grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|DEBUG_SPINLOCK|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES)=' .config
           make modules_prepare
 
+          # Match the target kernel's vermagic exactly. GKI's UTS_RELEASE is
+          # 5.10.272-<gki-sha>-dirty; the vivo kernel is 5.10.233-android12-9-
+          # g44ec642832da-dirty with arch vermagic "vivo aarch64".
+          # modules_prepare has already generated utsrelease.h; overwrite it.
+          python3 - <<'PY'
+          p = 'include/generated/utsrelease.h'
+          s = open(p).read()
+          import re
+          s = re.sub(r'#define UTS_RELEASE ".*?"',
+                     '#define UTS_RELEASE "5.10.233-android12-9-g44ec642832da-dirty"', s)
+          open(p, 'w').write(s)
+          print('UTS_RELEASE:', [l for l in s.splitlines() if 'UTS_RELEASE' in l])
+
+          p = 'arch/arm64/include/asm/vermagic.h'
+          s = open(p).read()
+          s = re.sub(r'#define MODULE_ARCH_VERMAGIC\s+"aarch64"',
+                     '#define MODULE_ARCH_VERMAGIC\t"vivo aarch64"', s)
+          open(p, 'w').write(s)
+          print('ARCH_VERMAGIC:', [l for l in s.splitlines() if 'MODULE_ARCH_VERMAGIC' in l])
+          PY
+
       - name: Verify struct mutex layout is 40 bytes
         run: |
           mkdir -p .layout-probe
@@ -115,19 +136,28 @@ jobs:
           SIZE=$((16#${SIZE_HEX:-0}))
           test "$SIZE" -eq 40
 
-      - name: Complete extra symbols for modpost
-        # Author builds on a full kernel tree whose Module.symvers already has
-        # the core symbols. modules_prepare produces an empty one, so supply
-        # the three core symbols modpost needs. CRC=0 is fine at build time.
+      - name: Pin extra symbols to target kernel CRCs
+        # CRCs below were extracted from the target device's own vendor
+        # modules (__versions sections), all cross-checked to be unique
+        # across 8 modules. Device: vivo V2314A / 5.10.233-android12,
+        # vermagic 5.10.233-android12-9-g44ec642832da-dirty ... vivo aarch64.
+        # The author's extra_symbols.symvers carries PMX110 CRCs and will
+        # trigger "disagrees about version of symbol module_layout" on insmod.
         run: |
           # modpost read_dump() requires 4 tabs (5 fields):
           #   crc<TAB>sym<TAB>module<TAB>export<TAB>namespace
-          # Author's file uses CRLF with a trailing tab; we append LF lines
-          # with an empty namespace, matching modpost's own write_dump format.
-          for sym in module_layout __stack_chk_fail printk; do
-            printf '0x00000000\t%s\tvmlinux\tEXPORT_SYMBOL\t\n' "$sym" \
-              >> ffa_v10_frag_oob/extra_symbols.symvers
-          done
+          cat > ffa_v10_frag_oob/extra_symbols.symvers <<'EOF'
+          0xdc715670	module_layout	vmlinux	EXPORT_SYMBOL	
+          0x98a9d10c	__stack_chk_fail	vmlinux	EXPORT_SYMBOL	
+          0xe8b268ae	mutex_unlock	vmlinux	EXPORT_SYMBOL	
+          0xeb9065d9	mutex_lock	vmlinux	EXPORT_SYMBOL	
+          0x4829a47e	memcpy	vmlinux	EXPORT_SYMBOL	
+          0xdcb764ad	memset	vmlinux	EXPORT_SYMBOL	
+          0xc5850110	printk	vmlinux	EXPORT_SYMBOL	
+          0xc502eb6d	register_kprobe	vmlinux	EXPORT_SYMBOL_GPL	
+          0x18b23dc5	unregister_kprobe	vmlinux	EXPORT_SYMBOL_GPL	
+          EOF
+          echo "=== pinned symvers ==="; cat ffa_v10_frag_oob/extra_symbols.symvers
 
       - name: Build external module
         run: |
@@ -140,6 +170,53 @@ jobs:
           file ffa_v10_frag_oob/ffa_v10_frag_oob.ko
           llvm-readelf -h ffa_v10_frag_oob/ffa_v10_frag_oob.ko | head -20
           sha256sum ffa_v10_frag_oob/ffa_v10_frag_oob.ko
+
+          # Fail fast on vermagic/CRC mismatch instead of discovering it via
+          # insmod on the device.
+          python3 - <<'PY'
+          import struct, subprocess, sys
+          p = 'ffa_v10_frag_oob/ffa_v10_frag_oob.ko'
+          f = open(p, 'rb').read()
+          want_ver = 'vermagic=5.10.233-android12-9-g44ec642832da-dirty SMP preempt mod_unload modversions vivo aarch64'
+          want_crc = {
+              'module_layout': 0xdc715670, '__stack_chk_fail': 0x98a9d10c,
+              'mutex_lock': 0xeb9065d9, 'mutex_unlock': 0xe8b268ae,
+              'memcpy': 0x4829a47e, 'printk': 0xc5850110,
+              'register_kprobe': 0xc502eb6d, 'unregister_kprobe': 0x18b23dc5,
+          }
+          e_shoff = struct.unpack_from('<Q', f, 0x28)[0]
+          es = struct.unpack_from('<H', f, 0x3a)[0]
+          n = struct.unpack_from('<H', f, 0x3c)[0]
+          si = struct.unpack_from('<H', f, 0x3e)[0]
+          def sh(i):
+              return struct.unpack_from('<IIQQQQIIQQ', f, e_shoff + i * es)
+          _, _, _, _, so, ssz, _, _, _, _ = sh(si)
+          st = f[so:so + ssz]
+          ok = True
+          got_crc = {}
+          for i in range(n):
+              no, ty, fl, ad, off, size, lk, inf, al, en = sh(i)
+              nm = st[no:st.find(b'\x00', no)].decode()
+              if nm == '.modinfo':
+                  verm = [x.decode() for x in f[off:off+size].split(b'\x00')
+                          if x.startswith(b'vermagic=')]
+                  print('vermagic:', verm[0] if verm else 'MISSING')
+                  if verm != [want_ver]:
+                      ok = False
+              if nm == '__versions':
+                  for j in range(size // 64):
+                      crc = struct.unpack_from('<Q', f, off + j * 64)[0]
+                      sym = f[off+j*64+8:off+j*64+64].split(b'\x00')[0].decode()
+                      got_crc[sym] = crc
+          for sym, crc in want_crc.items():
+              got = got_crc.get(sym)
+              mark = 'OK' if got == crc else 'MISMATCH'
+              print('%-22s 0x%08x  %s' % (sym, got or 0, mark))
+              if got != crc: ok = False
+          if not ok:
+              sys.exit('artifact vermagic/CRC mismatch')
+          print('ALL CHECKS PASSED')
+          PY
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
