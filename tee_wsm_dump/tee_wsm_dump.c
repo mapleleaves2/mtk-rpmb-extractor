@@ -1,15 +1,12 @@
-// TEEC WSM dumper for vivo V2314A / MT6895 / 5.10.233
+// TEEC WSM two-level dumper for vivo V2314A / MT6895 / 5.10.233
 //
-// Diagnostic: record EVERY hook hit with raw argument registers, no filtering.
-// Hooks (all selectable by module param):
-//   ioctl_addr = mcDrvModule::user_ioctl        - x1=cmd, x2=user arg
-//   gp_addr    = mcDrvModule::protocol_be_gp_invoke_command_worker - x0..x3
-//   cfu_addr   = mcDrvModule::_copy_from_user   - x0=kernel dest, x2=len
-//   iwp_addr   = mcDrvModule::iwp_invoke_command
-//   cg_addr    = mcDrvModule::client_gp_invoke_command
+// Level 1: dump the argument register that points to a kernel structure.
+// Level 2: scan that buffer for kernel pointers (0xffffff....) and dump
+//          what they point to. This reaches the actual WSM memref buffers
+//          where TEEC parameters (and possibly the RPMB key) live.
 //
-// For each hit: store src tag + all 6 argument registers (raw values) +
-// a best-effort dump of the first arg register if it looks like a kernel ptr.
+// Hooks: user_ioctl(0) / gp_worker(1) / _copy_from_user(2) /
+//        iwp_invoke_command(3) / client_gp_invoke_command(4)
 // Output: /proc/tee_wsm_dump
 
 #include <linux/init.h>
@@ -24,8 +21,9 @@
 #include <linux/uaccess.h>
 #include <linux/errno.h>
 
-#define MAX_DUMPS 128
+#define MAX_DUMPS 96
 #define DUMP_LEN 128
+#define NSEC 3
 
 static unsigned long ioctl_addr, gp_addr, cfu_addr, iwp_addr, cg_addr;
 
@@ -38,9 +36,7 @@ static int addr_get(char *buf, const struct kernel_param *kp)
 {
 	return scnprintf(buf, PAGE_SIZE, "0x%lx\n", *(unsigned long *)kp->arg);
 }
-static const struct kernel_param_ops addr_ops = {
-	.set = addr_set, .get = addr_get,
-};
+static const struct kernel_param_ops addr_ops = { .set = addr_set, .get = addr_get };
 module_param_cb(ioctl_addr, &addr_ops, &ioctl_addr, 0400);
 module_param_cb(gp_addr, &addr_ops, &gp_addr, 0400);
 module_param_cb(cfu_addr, &addr_ops, &cfu_addr, 0400);
@@ -49,91 +45,110 @@ module_param_cb(cg_addr, &addr_ops, &cg_addr, 0400);
 
 struct wsm_rec {
 	u32 src;
-	u32 hit;                    /* per-source hit counter */
-	unsigned long regs[6];      /* x0..x5 raw */
-	u32 nz;                     /* nonzero bytes in dumped buffer */
+	u32 hit;
+	unsigned long regs[6];
+	u32 nz;
 	u8 data[DUMP_LEN];
+	u32 nsec;
+	u32 sec_ptr[NSEC];
+	u32 sec_nz[NSEC];
+	u8 sec[NSEC][DUMP_LEN];
 };
 
 static struct wsm_rec records[MAX_DUMPS];
 static unsigned int record_count;
 static DEFINE_SPINLOCK(record_lock);
 
-static void save_regs(u32 src, struct pt_regs *regs, int dump_idx)
+static int is_kptr(unsigned long v)
+{
+	/* arm64 kernel logical pointers */
+	return v >= 0xffffff0000000000UL && v < 0xfffffffffffff000UL &&
+	       (v & 0x7) == 0;
+}
+
+static u32 dump_buf(unsigned long ptr, u8 *out)
+{
+	u32 i, nz = 0;
+	memset(out, 0, DUMP_LEN);
+	if (ptr >= 0x1000 && !copy_from_kernel_nofault(out, (void *)ptr, DUMP_LEN))
+		for (i = 0; i < DUMP_LEN; i++)
+			if (out[i]) nz++;
+	return nz;
+}
+
+/* src: 0=ioctl 1=gp 2=cfu 3=iwp 4=cg. idx = arg register to dump at L1. */
+static void save(u32 src, struct pt_regs *regs, int idx)
 {
 	unsigned long flags;
 	struct wsm_rec *r;
+	unsigned long ptr = idx >= 0 ? regs->regs[idx] : 0;
 	u8 tmp[DUMP_LEN];
-	u32 i, nz = 0;
-	unsigned long ptr = dump_idx >= 0 ? regs->regs[dump_idx] : 0;
+	u32 nz, i, j, ns = 0;
 
-	memset(tmp, 0, sizeof(tmp));
-	if (ptr >= 0x1000 && !copy_from_kernel_nofault(tmp, (void *)ptr, DUMP_LEN))
-		for (i = 0; i < DUMP_LEN; i++)
-			if (tmp[i]) nz++;
+	nz = dump_buf(ptr, tmp);
 
 	spin_lock_irqsave(&record_lock, flags);
 	r = &records[record_count % MAX_DUMPS];
 	r->src = src;
 	r->hit = record_count;
-	for (i = 0; i < 6; i++)
-		r->regs[i] = regs->regs[i];
+	for (i = 0; i < 6; i++) r->regs[i] = regs->regs[i];
 	r->nz = nz;
 	memcpy(r->data, tmp, DUMP_LEN);
+
+	/* level 2: find kernel pointers inside L1 buffer, deref them */
+	for (i = 0; i + 8 <= DUMP_LEN && ns < NSEC; i += 8) {
+		unsigned long p;
+		memcpy(&p, tmp + i, 8);
+		if (!is_kptr(p)) continue;
+		/* skip pointers that are just echoes of nearby struct fields */
+		if (ns && p == r->sec_ptr[ns - 1]) continue;
+		r->sec_ptr[ns] = (u32)p;
+		r->sec_nz[ns] = dump_buf(p, r->sec[ns]);
+		ns++;
+	}
+	r->nsec = ns;
 	record_count++;
 	spin_unlock_irqrestore(&record_lock, flags);
 }
 
-static int __kprobes ioctl_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	save_regs(0, regs, 2);   /* dump x2 (user arg, may fault -> zeros) */
-	return 0;
-}
-static int __kprobes gp_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	save_regs(1, regs, 0);   /* dump x0 */
-	return 0;
-}
-static int __kprobes cfu_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	save_regs(2, regs, 0);   /* dump x0 = kernel dest (before copy, may be old) */
-	return 0;
-}
-static int __kprobes iwp_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	save_regs(3, regs, 0);
-	return 0;
-}
-static int __kprobes cg_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	save_regs(4, regs, 0);
-	return 0;
-}
+static int __kprobes ioctl_pre(struct kprobe *p, struct pt_regs *regs) { save(0, regs, 2); return 0; }
+static int __kprobes gp_pre(struct kprobe *p, struct pt_regs *regs)   { save(1, regs, 0); return 0; }
+static int __kprobes cfu_pre(struct kprobe *p, struct pt_regs *regs)  { save(2, regs, 0); return 0; }
+static int __kprobes iwp_pre(struct kprobe *p, struct pt_regs *regs)  { save(3, regs, 0); return 0; }
+static int __kprobes cg_pre(struct kprobe *p, struct pt_regs *regs)   { save(4, regs, 0); return 0; }
 
 static struct kprobe kps[5] = {
-	{ .pre_handler = ioctl_pre },
-	{ .pre_handler = gp_pre },
-	{ .pre_handler = cfu_pre },
-	{ .pre_handler = iwp_pre },
+	{ .pre_handler = ioctl_pre }, { .pre_handler = gp_pre },
+	{ .pre_handler = cfu_pre }, { .pre_handler = iwp_pre },
 	{ .pre_handler = cg_pre },
 };
 static unsigned long addrs[5];
 
+static void print_hex(struct seq_file *m, u8 *d, u32 n)
+{
+	u32 j;
+	for (j = 0; j < n; j++) seq_printf(m, "%02x", d[j]);
+}
+
 static int dump_show(struct seq_file *m, void *v)
 {
 	unsigned long flags;
-	unsigned int n, i, j;
+	unsigned int n, i, k;
 
 	spin_lock_irqsave(&record_lock, flags);
 	n = record_count < MAX_DUMPS ? record_count : MAX_DUMPS;
 	seq_printf(m, "dumps=%u total=%u [1=ioctl 2=gp 3=cfu 4=iwp 5=cg]\n", n, record_count);
 	for (i = 0; i < n; i++) {
 		struct wsm_rec *r = &records[i];
-		seq_printf(m, "src=%u hit=%u regs=%lx %lx %lx %lx %lx %lx nz=%u data=",
+		seq_printf(m, "src=%u hit=%u regs=%lx %lx %lx %lx %lx %lx nz=%u L1=",
 			   r->src, r->hit, r->regs[0], r->regs[1], r->regs[2],
 			   r->regs[3], r->regs[4], r->regs[5], r->nz);
-		for (j = 0; j < DUMP_LEN; j++)
-			seq_printf(m, "%02x", r->data[j]);
+		print_hex(m, r->data, DUMP_LEN);
+		for (k = 0; k < r->nsec; k++) {
+			seq_printf(m, "\n  L2[%u] ptr=0x%x nz=%u d=", k,
+				   r->sec_ptr[k], r->sec_nz[k]);
+			print_hex(m, r->sec[k], DUMP_LEN);
+		}
 		seq_putc(m, '\n');
 	}
 	spin_unlock_irqrestore(&record_lock, flags);
@@ -154,27 +169,20 @@ static int __init tee_wsm_dump_init(void)
 {
 	unsigned long a[5] = { ioctl_addr, gp_addr, cfu_addr, iwp_addr, cg_addr };
 	int i, ret, hooked = 0;
-
 	for (i = 0; i < 5; i++) {
 		if (!a[i]) continue;
 		kps[i].addr = (void *)a[i];
 		ret = register_kprobe(&kps[i]);
-		if (ret < 0) {
-			pr_err("tee_wsm_dump: hook %d @0x%lx failed rc=%d\n", i, a[i], ret);
-			continue;
-		}
-		addrs[i] = a[i];
-		hooked++;
-		pr_info("tee_wsm_dump: hook %d @0x%lx ok\n", i, a[i]);
+		if (ret < 0) { pr_err("tee_wsm_dump: hook %d failed rc=%d\n", i, ret); continue; }
+		addrs[i] = a[i]; hooked++;
 	}
-	if (!hooked) { pr_err("tee_wsm_dump: no hooks registered\n"); return -EINVAL; }
-
+	if (!hooked) return -EINVAL;
 	dump_proc = proc_create("tee_wsm_dump", 0400, NULL, &dump_fops);
 	if (!dump_proc) {
 		for (i = 0; i < 5; i++) if (addrs[i]) unregister_kprobe(&kps[i]);
 		return -ENOMEM;
 	}
-	pr_info("tee_wsm_dump: ready, %d hooks\n", hooked);
+	pr_info("tee_wsm_dump: ready, %d hooks, two-level dump\n", hooked);
 	return 0;
 }
 
@@ -190,4 +198,4 @@ module_init(tee_wsm_dump_init);
 module_exit(tee_wsm_dump_exit);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("reverse-engineered for vivo V2314A 5.10.233");
-MODULE_DESCRIPTION("Diagnostic raw-register dumper for MobiCore TEEC call paths");
+MODULE_DESCRIPTION("Two-level MobiCore TEEC WSM dumper to locate RPMB key in Normal World");
