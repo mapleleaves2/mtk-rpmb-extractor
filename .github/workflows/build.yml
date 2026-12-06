@@ -89,7 +89,7 @@ jobs:
           EOF
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
             M="$PWD/.layout-probe" modules >/dev/null
-          SIZE_HEX=$(llvm-nm -S .layout-probe/layoutprobe.ko | awk '/probe_mutex_size/{print $1}')
+          SIZE_HEX=$(llvm-nm -S .layout-probe/layoutprobe.ko | awk '/probe_mutex_size/{print $2}')
           SIZE=$((16#$SIZE_HEX))
           echo "sizeof(struct mutex) = $SIZE (expected 40)"
           test "$SIZE" -eq 40
