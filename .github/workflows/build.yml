@@ -84,7 +84,8 @@ jobs:
       - name: Prepare kernel build tree
         working-directory: kernel
         run: |
-          export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1
+          export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 LLVM_IAS=1
+          echo "=== LTO tool detection ==="; llvm-nm --help | head -1; llvm-ar --help | head -1; ld.lld --version | head -1; clang --version | head -1
           make gki_defconfig
           # The PoC's BUILD_BUG_ON hard-codes the MTK vendor kernel mutex
           # layout: owner(8)+wait_lock(4)+osq(4)+wait_list(16)+magic(8)=40,
@@ -110,7 +111,7 @@ jobs:
           echo "=== relevant config ==="
           grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|DEBUG_SPINLOCK|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES|CFI_CLANG|LTO_CLANG_FULL|LTO_CLANG|HAS_LTO_CLANG|CC_IS_CLANG|LD_IS_LLD|KALLSYMS)=' .config
           echo "=== CFI dependency check ==="
-          grep -E '^CONFIG_(CFI_CLANG|LTO_CLANG_FULL|LTO_CLANG|HAS_LTO_CLANG)=' .config || true
+          grep -E '^CONFIG_(CFI_CLANG|LTO_CLANG_FULL|LTO_CLANG|HAS_LTO_CLANG|LLVM_IAS|ARCH_SUPPORTS_LTO_CLANG)=' .config || true
           test "$(grep -c '^CONFIG_CFI_CLANG=y' .config)" -eq 1 || {
             echo "ERROR: CFI_CLANG was dropped by olddefconfig"; exit 1; }
           make modules_prepare
