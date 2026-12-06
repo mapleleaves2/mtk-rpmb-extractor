@@ -108,7 +108,11 @@ jobs:
           ./scripts/config --enable LTO_CLANG_FULL
           make olddefconfig
           echo "=== relevant config ==="
-          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|DEBUG_SPINLOCK|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES|CFI_CLANG|LTO_CLANG_FULL)=' .config
+          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|DEBUG_SPINLOCK|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES|CFI_CLANG|LTO_CLANG_FULL|LTO_CLANG|HAS_LTO_CLANG|CC_IS_CLANG|LD_IS_LLD|KALLSYMS)=' .config
+          echo "=== CFI dependency check ==="
+          grep -E '^CONFIG_(CFI_CLANG|LTO_CLANG_FULL|LTO_CLANG|HAS_LTO_CLANG)=' .config || true
+          test "$(grep -c '^CONFIG_CFI_CLANG=y' .config)" -eq 1 || {
+            echo "ERROR: CFI_CLANG was dropped by olddefconfig"; exit 1; }
           make modules_prepare
 
           # Match the target kernel's vermagic exactly. GKI's UTS_RELEASE is
