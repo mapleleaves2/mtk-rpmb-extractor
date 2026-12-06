@@ -83,7 +83,7 @@ static void save(u32 src, struct pt_regs *regs, int idx)
 	struct wsm_rec *r;
 	unsigned long ptr = idx >= 0 ? regs->regs[idx] : 0;
 	u8 tmp[DUMP_LEN];
-	u32 nz, i, j, ns = 0;
+	u32 nz, i, ns = 0;
 
 	nz = dump_buf(ptr, tmp);
 
