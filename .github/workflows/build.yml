@@ -61,6 +61,24 @@ jobs:
           open(p, 'w').write(s)
           print('ANDROID_OEM_DATA_ARRAY in mutex.h:',
                 'ANDROID_OEM_DATA_ARRAY' in s)
+
+          # The target vivo kernel's struct module has init at offset 0x190;
+          # AOSP GKI has it at 0x180 (16 bytes earlier). load_module() reads
+          # the module's own .gnu.linkonce.this_module using the kernel's
+          # struct definition, so a 16-byte shift corrupts mod->extable and
+          # sort_extable() faults. Pad after extable to match the vendor ABI.
+          # Verified from vendor .ko this_module relocations:
+          #   init@0x190, exit@0x3c0 (ours before patch: init@0x180, exit@0x3c0)
+          p = 'include/linux/module.h'
+          s = open(p).read()
+          needle = '\tstruct exception_table_entry *extable;\n'
+          assert needle in s, 'module.h extable anchor not found'
+          s = s.replace(needle,
+                        needle +
+                        '\t/* vendor ABI padding: align init to 0x190 */\n'
+                        '\tunsigned long __vendor_pad[2];\n', 1)
+          open(p, 'w').write(s)
+          print('module.h vendor pad inserted:', '__vendor_pad' in s)
           PY
 
       - name: Prepare kernel build tree
@@ -228,8 +246,18 @@ jobs:
               mark = 'OK' if got == crc else 'MISMATCH'
               print('%-22s 0x%08x  %s' % (sym, got or 0, mark))
               if got != crc: ok = False
+          # struct module ABI: init must sit at 0x190 like vendor modules.
+          for i in range(n):
+              no, ty, fl, ad, off, size, lk, inf, al, en = sh(i)
+              nm = st[no:st.find(b'\x00', no)].decode()
+              if nm == '.rela.gnu.linkonce.this_module':
+                  offs = [struct.unpack_from('<Q', f, off + j * 24)[0]
+                          for j in range(size // 24)]
+                  print('this_module init/exit offsets:', [hex(x) for x in offs])
+                  if 0x190 not in offs:
+                      ok = False
           if not ok:
-              sys.exit('artifact vermagic/CRC mismatch')
+              sys.exit('artifact vermagic/CRC/ABI mismatch')
           print('ALL CHECKS PASSED')
           PY
 
