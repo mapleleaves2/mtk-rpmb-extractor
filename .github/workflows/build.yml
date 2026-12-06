@@ -159,6 +159,21 @@ jobs:
           EOF
           echo "=== pinned symvers ==="; cat ffa_v10_frag_oob/extra_symbols.symvers
 
+      - name: Ensure __ex_table section exists
+        # The target vivo kernel's post_relocation() sorts mod->extable via
+        # sort_extable() -> sort_r() -> cmp_ex_sort().  All vendor .ko files
+        # on the device carry an __ex_table section; a module without one
+        # makes the vendor kernel's ex_table handling fault during load.
+        # Emit an empty __ex_table section (no entries) to match vendor ABI.
+        run: |
+          cat >> ffa_v10_frag_oob/ffa_v10_frag_oob.c <<'EOF'
+
+          /* Cloud-build shim: ensure an (empty) __ex_table exists. */
+          asm(".pushsection __ex_table, \"a\"\n"
+              ".popsection\n");
+          EOF
+          echo "=== injected shim ==="; tail -6 ffa_v10_frag_oob/ffa_v10_frag_oob.c
+
       - name: Build external module
         run: |
           # Makefile uses -ftrivial-auto-var-init=uninitialized, a Clang-only flag.
