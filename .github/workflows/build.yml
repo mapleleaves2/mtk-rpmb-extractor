@@ -51,6 +51,16 @@ jobs:
               open(p, 'w').write(s.replace(needle, shim + needle, 1))
           print('arm_smccc_1_2_regs present:',
                 'struct arm_smccc_1_2_regs' in open(p).read())
+
+          # AOSP common inserts ANDROID_OEM_DATA_ARRAY(1,2) into struct mutex
+          # (=16 extra bytes). The author's MTK vendor kernel uses the clean
+          # upstream layout (40 bytes), which the PoC hard-codes. Strip it.
+          p = 'include/linux/mutex.h'
+          s = open(p).read()
+          s = s.replace('\tANDROID_OEM_DATA_ARRAY(1, 2);\n', '')
+          open(p, 'w').write(s)
+          print('ANDROID_OEM_DATA_ARRAY in mutex.h:',
+                'ANDROID_OEM_DATA_ARRAY' in s)
           PY
 
       - name: Prepare kernel build tree
