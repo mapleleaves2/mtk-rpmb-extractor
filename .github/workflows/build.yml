@@ -33,6 +33,26 @@ jobs:
           git clone --depth 1 --branch android12-5.10 \
             https://android.googlesource.com/kernel/common kernel
 
+      - name: Backport arm_smccc_1_2_regs into 5.10 headers
+        working-directory: kernel
+        run: |
+          # AOSP common 5.10 lacks struct arm_smccc_1_2_regs (added upstream
+          # in 5.13); MTK vendor kernels backport it. Inject the standard
+          # FF-A v1.2 register block (a0-a17) so the module compiles here.
+          # The module source itself stays identical to the author's.
+          python3 - <<'PY'
+          p = 'include/linux/arm-smccc.h'
+          s = open(p).read()
+          if 'struct arm_smccc_1_2_regs' not in s:
+              needle = 'struct arm_smccc_res {'
+              fields = '\n'.join('\t__u64 a%d;' % i for i in range(18))
+              shim = 'struct arm_smccc_1_2_regs {\n' + fields + '\n};\n\n'
+              assert needle in s, 'anchor not found'
+              open(p, 'w').write(s.replace(needle, shim + needle, 1))
+          print('arm_smccc_1_2_regs present:',
+                'struct arm_smccc_1_2_regs' in open(p).read())
+          PY
+
       - name: Prepare kernel build tree
         working-directory: kernel
         run: |
