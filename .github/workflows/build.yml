@@ -115,6 +115,18 @@ jobs:
           SIZE=$((16#${SIZE_HEX:-0}))
           test "$SIZE" -eq 40
 
+      - name: Complete extra symbols for modpost
+        # Author builds on a full kernel tree whose Module.symvers already has
+        # the core symbols. modules_prepare produces an empty one, so supply
+        # the three core symbols modpost needs. CRC=0 is fine at build time.
+        run: |
+          printf '0x00000000\tmodule_layout\tvmlinux\tEXPORT_SYMBOL\n' \
+            >> ffa_v10_frag_oob/extra_symbols.symvers
+          printf '0x00000000\t__stack_chk_fail\tvmlinux\tEXPORT_SYMBOL\n' \
+            >> ffa_v10_frag_oob/extra_symbols.symvers
+          printf '0x00000000\tprintk\tvmlinux\tEXPORT_SYMBOL\n' \
+            >> ffa_v10_frag_oob/extra_symbols.symvers
+
       - name: Build external module
         run: |
           # Makefile uses -ftrivial-auto-var-init=uninitialized, a Clang-only flag.
