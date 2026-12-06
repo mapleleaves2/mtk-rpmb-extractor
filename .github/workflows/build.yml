@@ -206,6 +206,8 @@ jobs:
           0xbb043a62	single_release	vmlinux	EXPORT_SYMBOL	
           0x34db050b	_raw_spin_lock_irqsave	vmlinux	EXPORT_SYMBOL	
           0xd35cce70	_raw_spin_unlock_irqrestore	vmlinux	EXPORT_SYMBOL	
+          0x96848186	scnprintf	vmlinux	EXPORT_SYMBOL	
+          0x20000329	simple_strtoul	vmlinux	EXPORT_SYMBOL	
           EOF
           echo "=== pinned symvers (ffa) ==="; cat ffa_v10_frag_oob/extra_symbols.symvers
           echo "=== pinned symvers (kprobe) ==="; cat rpmb_key_kprobe/extra_symbols.symvers

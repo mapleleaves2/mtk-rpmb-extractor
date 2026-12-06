@@ -22,8 +22,11 @@
 #include <linux/kernel.h>
 #include <linux/kprobes.h>
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/errno.h>
 
@@ -31,12 +34,30 @@
 #define MAX_CAPTURES 8
 
 static unsigned long hmac_addr;
-module_param(hmac_addr, ulong, 0400);
+
+/* Custom param ops avoid linking param_ops_ulong, whose CRC is not
+ * available on the target vendor kernel (no module imports it). We use
+ * simple_strtoul + scnprintf, both with known target-kernel CRCs. */
+static int hmac_addr_set(const char *val, const struct kernel_param *kp)
+{
+	*(unsigned long *)kp->arg = simple_strtoul(val, NULL, 0);
+	return 0;
+}
+
+static int hmac_addr_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "0x%lx\n", *(unsigned long *)kp->arg);
+}
+
+static const struct kernel_param_ops hmac_addr_ops = {
+	.set = hmac_addr_set,
+	.get = hmac_addr_get,
+};
+module_param_cb(hmac_addr, &hmac_addr_ops, &hmac_addr, 0400);
 MODULE_PARM_DESC(hmac_addr, "runtime address of rpmb_mtk::hmac_sha256");
 
 struct key_record {
 	u64 seq;
-	u64 ts_ns;
 	u32 len;
 	u8 key[RPMB_KEY_SIZE];
 };
@@ -67,7 +88,6 @@ static int __kprobes hmac_pre(struct kprobe *p, struct pt_regs *regs)
 	spin_lock_irqsave(&record_lock, flags);
 	r = &records[record_count % MAX_CAPTURES];
 	r->seq = seq_counter++;
-	r->ts_ns = ktime_get_ns();
 	r->len = RPMB_KEY_SIZE;
 	memcpy(r->key, tmp, RPMB_KEY_SIZE);
 	record_count++;
@@ -92,9 +112,8 @@ static int cap_show(struct seq_file *m, void *v)
 	for (i = 0; i < n; i++) {
 		struct key_record *r = &records[i];
 		int j;
-		seq_printf(m, "seq=%llu ts=%llu len=%u key=",
-			   (unsigned long long)r->seq,
-			   (unsigned long long)r->ts_ns, r->len);
+		seq_printf(m, "seq=%llu len=%u key=",
+			   (unsigned long long)r->seq, r->len);
 		for (j = 0; j < RPMB_KEY_SIZE; j++)
 			seq_printf(m, "%02x", r->key[j]);
 		seq_putc(m, '\n');
