@@ -58,13 +58,41 @@ jobs:
         run: |
           export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1
           make gki_defconfig
-          # The PoC's BUILD_BUG_ON expects struct mutex == 40 bytes
-          # (rx_buffer@88, tx_buffer@96, rxtx_bufsz@104).
+          # The PoC's BUILD_BUG_ON hard-codes the MTK vendor kernel mutex
+          # layout: owner(8)+wait_lock(4)+osq(4)+wait_list(16)+magic(8)=40,
+          # with no lockdep dep_map. Force exactly that combination.
+          ./scripts/config --enable DEBUG_KERNEL
           ./scripts/config --enable DEBUG_MUTEXES
+          ./scripts/config --enable MUTEX_SPIN_ON_OWNER
+          ./scripts/config --disable DEBUG_LOCK_ALLOC
+          ./scripts/config --disable LOCKDEP
+          ./scripts/config --disable PROVE_LOCKING
+          ./scripts/config --disable TRACE_IRQFLAGS
           ./scripts/config --enable MODULES
           ./scripts/config --enable KPROBES
           make olddefconfig
+          echo "=== relevant config ==="
+          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_MUTEXES|MUTEX_SPIN_ON_OWNER|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|MODULES|KPROBES)=' .config
           make modules_prepare
+
+      - name: Verify struct mutex layout is 40 bytes
+        run: |
+          mkdir -p .layout-probe
+          cat > .layout-probe/Makefile <<'EOF'
+          obj-m += layoutprobe.o
+          EOF
+          cat > .layout-probe/layoutprobe.c <<'EOF'
+          #include <linux/module.h>
+          #include <linux/mutex.h>
+          volatile char probe_mutex_size[sizeof(struct mutex)];
+          MODULE_LICENSE("GPL");
+          EOF
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
+            M="$PWD/.layout-probe" modules >/dev/null
+          SIZE_HEX=$(llvm-nm -S .layout-probe/layoutprobe.ko | awk '/probe_mutex_size/{print $1}')
+          SIZE=$((16#$SIZE_HEX))
+          echo "sizeof(struct mutex) = $SIZE (expected 40)"
+          test "$SIZE" -eq 40
 
       - name: Build external module
         run: |
