@@ -26,7 +26,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bc flex bison libssl-dev libelf-dev \
-            clang lld llvm
+            clang lld llvm gcc-aarch64-linux-gnu
 
       - name: Clone arm64 GKI kernel source (android12-5.10)
         run: |
@@ -36,7 +36,7 @@ jobs:
       - name: Prepare kernel build tree
         working-directory: kernel
         run: |
-          export ARCH=arm64 LLVM=1
+          export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1
           make gki_defconfig
           # The PoC's BUILD_BUG_ON expects struct mutex == 40 bytes
           # (rx_buffer@88, tx_buffer@96, rxtx_bufsz@104).
@@ -49,7 +49,7 @@ jobs:
       - name: Build external module
         run: |
           # Makefile uses -ftrivial-auto-var-init=uninitialized, a Clang-only flag.
-          make -C kernel ARCH=arm64 LLVM=1 \
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 \
             M="$PWD/ffa_v10_frag_oob" modules
 
       - name: Verify artifact
